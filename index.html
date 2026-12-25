@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MOSOL — 모아레 소셜</title>
+  <meta name="description" content="MOIRE SOCIAL(모솔) 웹앱 — 친구들과 노는 작은 광장. 피드·스토리·DM·오픈채팅.">
+  <meta name="theme-color" content="#111318">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MOSOL">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icons/favicon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <div id="screen-root" class="screen-root"></div>
+    <div id="sheet-root" class="sheet-root"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  </div>
+  <noscript>
+    <div style="padding:32px;color:#F1F2F5;font-family:sans-serif;text-align:center">MOSOL 웹은 JavaScript 가 필요해요. 브라우저 설정에서 JavaScript 를 켜 주세요.</div>
+  </noscript>
+
+  <!-- 외부 빌드 체인·CDN 없이 동작하는 정적 파일들 -->
+  <script src="config.js"></script>
+  <script src="supabase-client.js"></script>
+  <script src="holo.js"></script>
+  <script src="season.js"></script>
+  <script src="demo.js"></script>
+  <script src="store.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
