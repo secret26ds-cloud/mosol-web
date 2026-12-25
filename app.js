@@ -59,6 +59,9 @@
     notifications: [],
     notifTimer: 0,
     invites: [], invitesLoaded: false, invitesError: '', inviteCreating: false, lastCreated: null,
+    followingIds: [], blockedIds: [], blockedProfiles: [],  // 1.1: mosol_follows · mosol_blocks
+    userProfile: null,                                      // 1.1: 상대방 프로필 화면
+    modal: null,                                            // 1.1: 차단 확인 모달
     sheet: null,
     installBanner: false, forceInstallBanner: false,
     lightbox: null
@@ -338,6 +341,52 @@
     return (App.notifications || []).filter(function (n) { return !n.is_read; }).length;
   }
 
+  // 1.1: 팔로우·차단 도우미 -------------------------------------------------
+  function isBlocked(userId) { return !!userId && (App.blockedIds || []).indexOf(userId) >= 0; }
+  function isFollowing(userId) { return !!userId && (App.followingIds || []).indexOf(userId) >= 0; }
+
+  function visibleFeedPosts() {
+    return (App.feed.posts || []).filter(function (p) {
+      return !isBlocked(p.author_id || (p.author && p.author.id));
+    });
+  }
+
+  // 아바타를 누르면 그 사람 프로필로 — id 가 없으면 그냥 그림.
+  function avatarBtn(profile, size, cls) {
+    var p = profile || {};
+    var id = p.id || '';
+    var inner = avatar(p, size);
+    if (!id) return inner;
+    return '<button type="button" class="avatar-hit ' + (cls || '') + '" data-action="user-open" data-id="' + esc(id) + '" aria-label="' + esc(p.nickname || p.handle || '프로필') + ' 보기">' + inner + '</button>';
+  }
+
+  function findProfileInState(userId) {
+    if (!userId) return null;
+    if (App.me && App.me.id === userId) return App.me;
+    var found = null;
+    (App.feed.posts || []).forEach(function (p) { if (!found && p.author && p.author.id === userId) found = p.author; });
+    if (!found) (App.stories.items || []).forEach(function (s) { if (!found && s.author && s.author.id === userId) found = s.author; });
+    if (!found) (App.messages.rooms || []).forEach(function (r) {
+      if (!found && r.profile_a && r.profile_a.id === userId) found = r.profile_a;
+      if (!found && r.profile_b && r.profile_b.id === userId) found = r.profile_b;
+    });
+    if (!found) (App.notifications || []).forEach(function (n) { if (!found && n.actor && n.actor.id === userId) found = n.actor; });
+    if (!found) (App.blockedProfiles || []).forEach(function (p) { if (!found && p.id === userId) found = p; });
+    if (!found) (App.messages.openRooms || []).forEach(function (r) {
+      if (!found && r.owner && r.owner.id === userId) found = r.owner;
+    });
+    return found;
+  }
+
+  function profileName(userId) {
+    if (App.userProfile && App.userProfile.id === userId) {
+      var p = App.userProfile.profile || {};
+      if (p.nickname || p.handle) return p.nickname || p.handle;
+    }
+    var cached = findProfileInState(userId);
+    return (cached && (cached.nickname || cached.handle)) || '상대방'; 
+  }
+
   function storyBarHtml() {
     var rings = App.stories.rings || [];
     var mineId = App.me.id;
@@ -386,9 +435,10 @@
     if (post.is_pinned || post.is_notice) {
       flags = '<div class="post-flags">' + (post.is_pinned ? '<span class="pinned-chip">📌 고정</span>' : '') + (post.is_notice ? '<span class="notice-chip">📢 공지</span>' : '') + '</div>';
     }
-    var nameRow = '<span class="post-name">' + esc(a.nickname || a.handle || '알 수 없음') + '</span>' +
+    var authorId = (a && a.id) || post.author_id || '';
+    var nameRow = '<button type="button" class="author-link post-name" data-action="user-open" data-id="' + esc(authorId) + '">' + esc(a.nickname || a.handle || '알 수 없음') + '</button>' +
       (a.role === 'admin' ? '<span class="admin-chip">🛡️ 관리자</span>' : '') +
-      '<span class="post-handle">@' + esc(a.handle || '') + '</span>';
+      '<button type="button" class="author-handle" data-action="user-open" data-id="' + esc(authorId) + '">@' + esc(a.handle || '') + '</button>';
     var meta = '<span>' + esc(fmtRel(post.created_at)) + '</span><span class="dot-sep"></span><span>' + esc(post.category || '일상') + '</span>' +
       (post.edited_at ? '<span class="dot-sep"></span><span>수정됨</span>' : '') +
       (post.visibility === 'private_list' ? '<span class="dot-sep"></span><span>🔒 비공개</span>' : '');
@@ -406,7 +456,7 @@
 
     return '<article class="post-card ' + (post.is_pinned ? 'pinned' : '') + '" data-post-card="' + esc(post.id) + '">' +
       flags +
-      '<div class="post-head">' + avatar(a) +
+      '<div class="post-head">' + avatarBtn(a, 'av-38') +
       '<div class="post-author"><div class="post-name-row">' + nameRow + '</div><div class="post-meta">' + meta + '</div>' +
       (badges ? '<div class="post-badges">' + badges + '</div>' : '') + '</div></div>' +
       (body ? '<div class="post-body">' + body + '</div>' : '') +
@@ -418,7 +468,7 @@
   }
 
   function viewFeed() {
-    var posts = App.feed.posts || [];
+    var posts = visibleFeedPosts();
     var unread = unreadCount();
     var list;
     if (App.feed.loading && !App.feed.loaded) list = '<div class="empty-state"><span class="spinner"></span></div>';
@@ -439,6 +489,7 @@
   function buildRings() {
     var map = {}, order = [];
     (App.stories.items || []).forEach(function (s) {
+      if (isBlocked(s.author_id)) return; // 1.1: 차단한 계정의 스토리는 링에서 뺀다
       if (!map[s.author_id]) { map[s.author_id] = { authorId: s.author_id, author: s.author, stories: [] }; order.push(s.author_id); }
       map[s.author_id].stories.push(s);
     });
@@ -544,8 +595,8 @@
     }).join('');
     return '<div class="story-viewer" role="dialog" aria-label="스토리">' +
       '<div class="sv-progress">' + bars + '</div>' +
-      '<div class="sv-head">' + avatar(author, 'av-30') +
-      '<div><div class="sv-name">' + esc(author.nickname || author.handle || '이름 없음') + '</div><div class="sv-time">' + esc(fmtRel(story.created_at)) + '</div></div>' +
+      '<div class="sv-head">' + avatarBtn({ id: story.author_id, nickname: author.nickname, handle: author.handle, avatar_url: author.avatar_url }, 'av-30', 'sv-avatar') +
+      '<div><button type="button" class="sv-name-btn" data-action="user-open" data-id="' + esc(story.author_id) + '">' + esc(author.nickname || author.handle || '이름 없음') + '</button><div class="sv-time">' + esc(fmtRel(story.created_at)) + '</div></div>' +
       '<button class="sv-close" data-action="story-close" aria-label="닫기">' + svg('close') + '</button></div>' +
       '<div class="sv-media"><img src="' + esc(story.media_url) + '" alt="스토리 사진">' +
       '<button class="sv-hit left" data-action="story-prev" aria-label="이전 스토리"></button>' +
@@ -569,10 +620,11 @@
     if (m.mode === 'dm') {
       var rows = (m.rooms || []).map(function (room) {
         var other = otherProfile(room);
-        return '<button class="room-item" data-action="dm-open" data-room="' + esc(room.id) + '">' + avatar(other, 'av-44') +
-          '<div class="room-info"><div class="room-title">' + esc(other.nickname || other.handle || '알 수 없음') + '</div>' +
+        var otherId = other.id || '';
+        return '<div class="room-item" data-action="dm-open" data-room="' + esc(room.id) + '" role="button" tabindex="0">' + avatarBtn(other, 'av-44') +
+          '<div class="room-info"><button type="button" class="room-title room-title-btn" data-action="user-open" data-id="' + esc(otherId) + '">' + esc(other.nickname || other.handle || '알 수 없음') + '</button>' +
           '<div class="room-preview">' + esc(room.last_message || '아직 대화가 없어요.') + '</div></div>' +
-          '<div class="room-side"><span>' + esc(fmtRel(room.last_message_at || room.created_at)) + '</span></div></button>';
+          '<div class="room-side"><span>' + esc(fmtRel(room.last_message_at || room.created_at)) + '</span></div></div>';
       }).join('');
       body = '<div class="row-between"><span class="section-sub">' + (m.rooms.length ? '대화 ' + m.rooms.length + '개' : '') + '</span>' +
         '<button class="btn btn-soft btn-sm" data-action="dm-new">' + svg('plus', 'sm') + '새 대화</button></div>' +
@@ -644,7 +696,7 @@
     return {
       name: room.title || '오픈채팅',
       sub: (room.category || '일상') + (room.member_count ? ' · ' + room.member_count + '명' : ''),
-      profile: { nickname: room.title || '방', handle: '', id: room.id }
+      profile: { nickname: room.title || '방', handle: '', id: '' }
     };
   }
 
@@ -652,6 +704,7 @@
     var senderId = c.kind === 'dm' ? m.sender_id : m.author_id;
     var mine = senderId === App.me.id;
     var profile = (c.kind === 'dm' ? m.sender : m.author) || chatFindProfile(senderId) || {};
+    if (!profile.id && senderId) profile = Object.assign({}, profile, { id: senderId });
     var time = fmtClock(m.created_at);
     var readHtml = '';
     if (c.kind === 'dm') {
@@ -663,9 +716,9 @@
     }
     var textHtml = m.is_deleted ? '<span style="opacity:.6">삭제된 메시지예요.</span>' : renderText(m.content || '');
     return '<div class="bubble-row ' + (mine ? 'me' : '') + '">' +
-      (!mine && c.kind === 'open' ? '<div class="bubble-avatar">' + avatar(profile || { nickname: '?' }, 'av-26') + '</div>' : '') +
+      (!mine && c.kind === 'open' ? '<div class="bubble-avatar">' + avatarBtn(profile || { nickname: '?' }, 'av-26') + '</div>' : '') +
       '<div class="bubble-wrap">' +
-      (!mine && c.kind === 'open' ? '<div class="bubble-name">' + esc(profile.nickname || profile.handle || '알 수 없음') + '</div>' : '') +
+      (!mine && c.kind === 'open' ? '<button type="button" class="bubble-name bubble-name-btn" data-action="user-open" data-id="' + esc(senderId) + '">' + esc(profile.nickname || profile.handle || '알 수 없음') + '</button>' : '') +
       '<div class="bubble">' + textHtml + '</div>' +
       '<div class="bubble-meta"><span>' + esc(time) + '</span>' + readHtml + '</div></div></div>';
   }
@@ -703,10 +756,16 @@
         '<input id="chat-input" class="chat-input" name="content" placeholder="메시지를 입력하세요" autocomplete="off" maxlength="1000">' +
         '<button class="send-btn" type="submit" aria-label="보내기">' + svg('send') + '</button></form>';
     }
+    var headProf = info.profile || {};
+    var headLink = c.kind === 'dm' && headProf.id;
+    var headAvatar = headLink ? avatarBtn(headProf, 'av-34') : avatar(headProf, 'av-34');
+    var headTitle = headLink
+      ? '<button type="button" class="chat-title chat-title-btn" data-action="user-open" data-id="' + esc(headProf.id) + '">' + esc(info.name) + '</button>'
+      : '<div class="chat-title">' + esc(info.name) + '</div>';
     return '<div class="chat-view">' +
       '<header class="chat-head"><button class="chat-back" data-action="chat-back" aria-label="뒤로">' + svg('back') + '</button>' +
-      avatar(info.profile || {}, 'av-34') +
-      '<div class="chat-title-wrap"><div class="chat-title">' + esc(info.name) + '</div>' + subHtml + '</div></header>' +
+      headAvatar +
+      '<div class="chat-title-wrap">' + headTitle + subHtml + '</div></header>' +
       '<div class="chat-messages" id="chat-messages">' + chatMessagesInner() + '</div>' + bottom + '</div>';
   }
 
@@ -751,15 +810,15 @@
     var list = App.notifications || [];
     var body = list.length ? '<div class="notif-list">' + list.map(function (n) {
       var actor = n.actor || { nickname: '모솔', handle: '' };
-      return '<button class="notif-item ' + (n.is_read ? '' : 'unread') + '" data-action="notif-open" data-id="' + esc(n.id) + '">' +
-        '<span class="notif-dot"></span>' + avatar(actor, 'av-38') +
+      return '<div class="notif-item ' + (n.is_read ? '' : 'unread') + '" data-action="notif-open" data-id="' + esc(n.id) + '" role="button" tabindex="0">' +
+        '<span class="notif-dot"></span>' + avatarBtn(actor, 'av-38') +
         '<div class="notif-main"><div class="notif-text">' + esc(notifText(n)) + '</div>' +
-        '<div class="notif-meta"><span class="type-chip">' + esc(NOTIF_LABEL[n.type] || '알림') + '</span><span>' + esc(fmtRel(n.created_at)) + '</span></div></div></button>';
+        '<div class="notif-meta"><span class="type-chip">' + esc(NOTIF_LABEL[n.type] || '알림') + '</span><span>' + esc(fmtRel(n.created_at)) + '</span></div></div></div>';
     }).join('') + '</div>'
       : '<div class="empty-state"><div class="empty-emoji">🔔</div><b>아직 알림이 없어요.</b>누군가 공감하거나 댓글을 남기면 여기에 모여요.</div>';
     return '<section class="tab-view notifications-view">' +
       '<header class="topbar"><div class="topbar-title">알림</div><div class="topbar-right">' +
-      '<button class="btn btn-ghost btn-sm" data-action="notif-read-all">모두 읽음</button></div></header>' +
+      '<button type="button" class="btn btn-ghost btn-sm notif-read-all" data-action="notif-read-all">모두 읽음</button></div></header>' +
       '<div class="view-body">' + body + '</div></section>';
   }
 
@@ -820,6 +879,27 @@
     return html;
   }
 
+  // 1.1: 차단한 계정 목록(내 프로필·설정) — mosol_blocks 에서 내가 차단한 사람들
+  function blockedSectionHtml() {
+    var ids = App.blockedIds || [];
+    var list = App.blockedProfiles || [];
+    var html = '<div class="section" id="blocked-section"><div class="section-head"><h2>차단한 계정</h2><span class="section-sub">' + ids.length + '명</span></div>';
+    if (!ids.length) {
+      html += '<p class="invite-note">차단한 계정이 없어요. 상대방 프로필의 「차단」 버튼으로 차단할 수 있어요.</p>';
+    } else {
+      html += '<div class="blocked-list">' + ids.map(function (id) {
+        var p = null;
+        for (var i = 0; i < list.length; i++) if (list[i].id === id) p = list[i];
+        var prof = p || { id: id, nickname: '알 수 없는 계정', handle: '' };
+        return '<div class="blocked-item"><button type="button" class="blocked-main" data-action="user-open" data-id="' + esc(id) + '">' + avatar(prof, 'av-38') +
+          '<span class="blocked-text"><b>' + esc(prof.nickname || prof.handle || '알 수 없는 계정') + '</b><span>@' + esc(prof.handle || '') + '</span></span></button>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-action="block-request" data-id="' + esc(id) + '" data-unblock="1">차단 해제</button></div>';
+      }).join('') + '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function viewProfile() {
     var me = App.me || {};
     var badges = badgesFor(me);
@@ -852,6 +932,8 @@
 
       inviteSectionHtml() +
 
+      blockedSectionHtml() +
+
       '<div class="section"><div class="section-head"><h2>설정</h2></div>' +
       '<div class="settings-group">' +
       '<label class="setting-row"><span class="setting-ico">🎄</span>' +
@@ -870,17 +952,55 @@
   }
 
   // =========================================================== 하단 도크 · 앱 껍데기
+  // 1.1: 떠 있는 알약 도크 — 활성 탭 뒤의 반투명 알약(indicator)이 미끄러져 옮겨간다.
+  // 도크는 #nav-root 에 한 번만 그리고, 탭이 바뀔 때는 DOM 을 다시 만들지 않고
+  // active 클래스와 indicator 의 transform 만 바꿔 CSS transition 이 끊기지 않게 한다.
+  var NAV_TABS = ['feed', 'messages', 'notifications', 'profile'];
   function bottomNavHtml() {
     var unread = unreadCount();
+    var idx = NAV_TABS.indexOf(App.tab); if (idx < 0) idx = 0;
     function item(tab, icon, label) {
       var on = App.tab === tab;
-      return '<button class="nav-item ' + (on ? 'on' : '') + '" data-action="tab" data-tab="' + tab + '">' +
+      return '<button type="button" class="nav-item ' + (on ? 'on' : '') + '" data-action="tab" data-tab="' + tab + '">' +
         '<span class="nav-ico">' + svg(icon) + (tab === 'notifications' && unread ? '<span class="nav-badge">' + (unread > 99 ? '99+' : unread) + '</span>' : '') + '</span>' +
         '<span>' + label + '</span></button>';
     }
     return '<nav class="bottom-nav glass-strong" aria-label="하단 메뉴">' +
+      '<div class="nav-track">' +
+      '<span class="nav-indicator" aria-hidden="true" style="transform:translateX(' + (idx * 100) + '%)"></span>' +
       item('feed', 'home', '피드') + item('messages', 'chat', '메시지') + item('notifications', 'bell', '알림') + item('profile', 'user', '프로필') +
-      '</nav>';
+      '</div></nav>';
+  }
+
+  function updateNavBadge(nav) {
+    var unread = unreadCount();
+    var ico = nav.querySelector('.nav-item[data-tab="notifications"] .nav-ico');
+    if (!ico) return;
+    var badge = ico.querySelector('.nav-badge');
+    if (unread && !badge) ico.insertAdjacentHTML('beforeend', '<span class="nav-badge">' + (unread > 99 ? '99+' : unread) + '</span>');
+    else if (!unread && badge) badge.remove();
+    else if (unread && badge) badge.textContent = unread > 99 ? '99+' : unread;
+  }
+
+  function renderNav() {
+    var root = document.getElementById('nav-root');
+    if (!root) return;
+    var show = App.screen === 'app' && !App.chat && !App.userProfile;
+    if (!show) { root.style.display = 'none'; return; }
+    root.style.display = '';
+    var nav = root.querySelector('.bottom-nav');
+    if (!nav) {
+      root.innerHTML = bottomNavHtml();
+      return;
+    }
+    var idx = NAV_TABS.indexOf(App.tab); if (idx < 0) idx = 0;
+    var items = nav.querySelectorAll('.nav-item');
+    for (var i = 0; i < items.length; i++) {
+      items[i].classList.toggle('on', items[i].getAttribute('data-tab') === App.tab);
+    }
+    var ind = nav.querySelector('.nav-indicator');
+    if (ind) ind.style.transform = 'translateX(' + (idx * 100) + '%)';
+    updateNavBadge(nav);
   }
 
   function installBannerHtml() {
@@ -891,15 +1011,79 @@
 
   function viewAppShell() {
     var body;
-    if (App.chat) body = chatViewHtml();
+    if (App.userProfile) body = viewUserProfile();
+    else if (App.chat) body = chatViewHtml();
     else if (App.tab === 'messages') body = viewMessages();
     else if (App.tab === 'notifications') body = viewNotifications();
     else if (App.tab === 'profile') body = viewProfile();
     else body = viewFeed();
-    var fab = (!App.chat && App.tab === 'feed' && !App.installBanner) ? '<button class="fab" data-action="open-write" aria-label="글쓰기">' + svg('pen') + '</button>' : '';
-    var banner = (!App.chat && App.installBanner) ? installBannerHtml() : '';
-    var nav = App.chat ? '' : bottomNavHtml();
-    return '<div class="phone">' + body + fab + banner + nav + '</div>';
+    var sub = App.chat || App.userProfile;
+    var fab = (!sub && App.tab === 'feed' && !App.installBanner) ? '<button class="fab" data-action="open-write" aria-label="글쓰기">' + svg('pen') + '</button>' : '';
+    var banner = (!sub && App.installBanner) ? installBannerHtml() : '';
+    return '<div class="phone">' + body + fab + banner + '</div>';
+  }
+
+  // =========================================================== 상대방 프로필 (1.1)
+  function viewUserProfile() {
+    var up = App.userProfile;
+    if (!up) return '';
+    var p = up.profile || {};
+    var uid = p.id || up.id;
+    var blocked = isBlocked(uid);
+    var following = isFollowing(uid);
+    var statusText = p.activity_status && p.activity_status !== '표시안함'
+      ? '<span class="profile-status">' + (ACTIVITY_EMOJI[p.activity_status] || '') + ' ' + esc(p.activity_status) + '</span>' : '';
+    var badges = badgesFor(p);
+    var badgeHtml = badges.length
+      ? '<div class="section"><div class="section-head"><h2>배지</h2><span class="section-sub">' + badges.length + '개</span></div><div class="badge-grid">' +
+        badges.map(function (b) {
+          return '<span class="badge-tile ' + (b.holo ? '' : 'plain') + '">' + badgeChipHtml(b, { active: p.active_badge === b.ref }) + '</span>';
+        }).join('') + '</div></div>'
+      : '';
+    var postCount = (up.loading && !up.posts.length) ? '–' : up.posts.length;
+    var followerCount = (up.followerCount === null || up.followerCount === undefined) ? '–' : up.followerCount;
+    var followingCount = (up.followingCount === null || up.followingCount === undefined) ? '–' : up.followingCount;
+    var actionHtml;
+    if (blocked) {
+      actionHtml = '<button type="button" class="btn btn-danger" data-action="block-request" data-id="' + esc(uid) + '" data-unblock="1">차단 해제</button>';
+    } else {
+      actionHtml = '<button type="button" class="btn ' + (following ? 'btn-ghost' : 'btn-primary') + ' follow-btn" data-action="follow-toggle" data-id="' + esc(uid) + '" ' + (up.busyFollow ? 'disabled' : '') + '>' + (following ? '팔로잉' : '팔로우') + '</button>' +
+        '<button type="button" class="btn btn-soft" data-action="dm-start" data-id="' + esc(uid) + '">메시지</button>' +
+        '<button type="button" class="btn btn-danger" data-action="block-request" data-id="' + esc(uid) + '">차단</button>';
+    }
+    var postsHtml;
+    if (blocked) {
+      postsHtml = '<div class="empty-state"><div class="empty-emoji">🚫</div><b>차단한 계정이에요.</b>차단을 풀면 서로의 글이 다시 보여요.</div>';
+    } else if (up.loading && !up.posts.length) {
+      postsHtml = '<div class="empty-state"><span class="spinner"></span></div>';
+    } else if (up.error) {
+      postsHtml = '<div class="empty-state"><div class="empty-emoji">⚠️</div><b>' + esc(up.error) + '</b><button class="btn btn-soft btn-sm" data-action="user-profile-refresh">다시 불러오기</button></div>';
+    } else if (!up.posts.length) {
+      postsHtml = '<div class="empty-state"><div class="empty-emoji">🌱</div><b>아직 게시물이 없어요.</b></div>';
+    } else {
+      postsHtml = up.posts.map(postCardHtml).join('');
+    }
+    return '<section class="tab-view user-profile-view">' +
+      '<header class="topbar user-profile-topbar"><button type="button" class="icon-btn" data-action="user-profile-back" aria-label="뒤로">' + svg('back') + '</button>' +
+      '<div class="topbar-title">프로필</div><div class="topbar-right">' +
+      '<button type="button" class="icon-btn" data-action="user-profile-refresh" aria-label="새로고침">' + svg('refresh') + '</button></div></header>' +
+      '<div class="view-body">' +
+      '<div class="profile-card"><div class="profile-top">' + avatar(p, 'av-72') +
+      '<div class="profile-names"><div class="profile-name-row"><span class="profile-name">' + esc(p.nickname || p.handle || '알 수 없음') + '</span>' +
+      (p.role === 'admin' ? '<span class="admin-chip">🛡️ 관리자</span>' : '') + '</div>' +
+      '<div class="profile-handle">@' + esc(p.handle || '') + '</div>' +
+      (p.bio ? '<div class="profile-bio">' + esc(p.bio) + '</div>' : '') + statusText +
+      '</div></div>' +
+      '<div class="profile-stats">' +
+      '<div class="pstat"><b>' + postCount + '</b><span>게시물</span></div>' +
+      '<div class="pstat"><b>' + followerCount + '</b><span>팔로워</span></div>' +
+      '<div class="pstat"><b>' + followingCount + '</b><span>팔로잉</span></div>' +
+      '</div>' +
+      '<div class="profile-actions">' + actionHtml + '</div>' +
+      '</div>' +
+      badgeHtml +
+      '<div class="section"><div class="section-head"><h2>작성한 게시물</h2><span class="section-sub">' + (blocked ? '' : up.posts.length + '개') + '</span></div>' + postsHtml + '</div>' +
+      '</div></section>';
   }
 
   // =========================================================== 입장 화면들
@@ -1038,10 +1222,12 @@
 
   function commentItemHtml(c) {
     var a = c.author || { nickname: '알 수 없음', handle: '', id: c.author_id };
+    var aid = a.id || c.author_id || '';
     var mine = c.author_id === App.me.id || App.isAdmin;
     var badges = authorBadgesHtml(a, 1);
-    return '<div class="comment-item ' + (c.parent_id ? 'reply' : '') + '">' + avatar(a, 'av-30') +
-      '<div class="comment-main"><div class="comment-meta"><b>' + esc(a.nickname || a.handle || '알 수 없음') + '</b><span>@' + esc(a.handle || '') + '</span>' + badges +
+    return '<div class="comment-item ' + (c.parent_id ? 'reply' : '') + '">' + avatarBtn(Object.assign({ id: aid }, a), 'av-30') +
+      '<div class="comment-main"><div class="comment-meta"><button type="button" class="author-link comment-author" data-action="user-open" data-id="' + esc(aid) + '">' + esc(a.nickname || a.handle || '알 수 없음') + '</button>' +
+      '<button type="button" class="author-handle" data-action="user-open" data-id="' + esc(aid) + '">@' + esc(a.handle || '') + '</button>' + badges +
       '<span>' + esc(fmtRel(c.created_at)) + '</span>' + (c.is_pinned ? '<span class="pinned-chip">📌 고정</span>' : '') + '</div>' +
       '<div class="comment-body">' + renderText(c.content || '') + '</div>' +
       '<div class="comment-actions">' + (c.parent_id ? '' : '<button data-action="comment-reply" data-id="' + esc(c.id) + '" data-name="' + esc(a.nickname || a.handle || '') + '">답글 달기</button>') +
@@ -1051,7 +1237,7 @@
   function commentsSheetHtml() {
     var s = App.sheet;
     var post = findPost(s.postId);
-    var list = s.comments || [];
+    var list = (s.comments || []).filter(function (c) { return !isBlocked(c.author_id || (c.author && c.author.id)); });
     var body = s.loading ? '<div class="empty-state"><span class="spinner"></span></div>'
       : (list.length ? '<div class="comment-list">' + list.map(commentItemHtml).join('') + '</div>'
         : '<div class="empty-state"><div class="empty-emoji">💬</div><b>아직 댓글이 없어요.</b>첫 댓글을 남겨 보세요.</div>');
@@ -1163,9 +1349,37 @@
       '<button class="lightbox-close" data-action="lightbox-close" aria-label="닫기">' + svg('close') + '</button></div>';
   }
 
+  // 1.1: 차단 확인 모달 — 되돌리기 어려운 차단을 한 번 더 물어본다.
+  function modalHtml() {
+    var m = App.modal;
+    if (!m || m.type !== 'block') return '';
+    var name = esc(m.name || '이 사람');
+    var title, text, confirmLabel, confirmCls;
+    if (m.unblock) {
+      title = '차단을 풀까요?';
+      text = name + ' 님과 다시 서로의 글과 댓글이 보여요.';
+      confirmLabel = '차단 풀기';
+      confirmCls = 'btn-primary';
+    } else {
+      title = '이 사람을 차단할까요?';
+      text = name + ' 님과 서로의 글·댓글이 보이지 않고 팔로우도 끊겨요.';
+      confirmLabel = '차단';
+      confirmCls = 'btn-danger';
+    }
+    return '<div class="backdrop modal-backdrop" data-action="modal-close"></div>' +
+      '<div class="modal" role="alertdialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="modal-title">' + esc(title) + '</div>' +
+      '<div class="modal-text">' + text + '</div>' +
+      '<div class="modal-actions">' +
+      '<button type="button" class="btn btn-ghost" data-action="modal-close">취소</button>' +
+      '<button type="button" class="btn ' + confirmCls + '" data-action="block-confirm" ' + (m.busy ? 'disabled' : '') + '>' + (m.busy ? '처리 중…' : confirmLabel) + '</button>' +
+      '</div></div>';
+  }
+
   function renderSheet() {
     var root = document.getElementById('sheet-root');
     if (!root) return;
+    if (App.modal) { root.innerHTML = modalHtml(); return; }
     if (App.stories.viewer) { root.innerHTML = storyViewerHtml(); return; }
     if (App.lightbox) { root.innerHTML = lightboxHtml(); return; }
     var s = App.sheet;
@@ -1193,6 +1407,7 @@
     else if (App.screen === 'lock') html = viewLock();
     else if (App.screen === 'app') html = viewAppShell();
     root.innerHTML = html;
+    renderNav();
     renderSheet();
     if (App.screen === 'app' && App.chat) scrollChatBottom();
   }
@@ -1269,6 +1484,171 @@
       if (granted[App.me.id]) App.feed.granted[App.me.id] = granted[App.me.id];
     } catch (e) { /* ignore */ }
     if (App.screen === 'app' && App.tab === 'profile' && !App.chat) render();
+  }
+
+  // 1.1: 내가 팔로우하는 사람 · 내가 차단한 사람 (mosol_follows · mosol_blocks)
+  async function loadSocial() {
+    if (!App.me) return;
+    try {
+      var res = await Promise.all([App.store.fetchFollowingIds(App.me.id), App.store.fetchBlockedIds(App.me.id)]);
+      App.followingIds = res[0] || [];
+      App.blockedIds = res[1] || [];
+    } catch (e) { /* 팔로우·차단 표를 못 읽어도 화면은 그대로 보여 준다 */ }
+  }
+
+  async function loadBlockedProfiles(renderAfter) {
+    var ids = (App.blockedIds || []).slice();
+    if (!ids.length) {
+      App.blockedProfiles = [];
+    } else {
+      try { App.blockedProfiles = (await App.store.fetchProfilesByIds(ids)) || []; } catch (e) { /* ignore */ }
+    }
+    if (renderAfter && App.screen === 'app' && App.tab === 'profile' && !App.chat && !App.userProfile && !App.sheet && !App.modal) render();
+  }
+
+  // ---- 상대방 프로필 ------------------------------------------------------
+  async function openUserProfile(userId, cachedProfile) {
+    if (!userId) return;
+    if (App.me && userId === App.me.id) {
+      // 내 프로필이면 내 프로필 탭으로 이동
+      App.userProfile = null;
+      App.sheet = null;
+      stopStoryTimer();
+      App.stories.viewer = null;
+      setTab('profile');
+      return;
+    }
+    App.sheet = null;
+    App.modal = null;
+    stopStoryTimer();
+    App.stories.viewer = null;
+    App.feed.reactionPicker = null;
+    var cached = cachedProfile || findProfileInState(userId) || { id: userId };
+    App.userProfile = {
+      id: userId, profile: cached, posts: [], loading: true, error: '',
+      followerCount: null, followingCount: null, busyFollow: false
+    };
+    render();
+    try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+    await refreshUserProfile(userId);
+  }
+
+  async function refreshUserProfile(userId) {
+    var up = App.userProfile;
+    if (!up || up.id !== userId) return;
+    function safe(p) { return p.then(function (v) { return v; }).catch(function () { return null; }); }
+    var res = await Promise.all([
+      safe(App.store.fetchProfile ? App.store.fetchProfile(userId) : Promise.resolve(null)),
+      safe(App.store.fetchUserPosts(userId)),
+      safe(App.store.fetchFollowerIds(userId)),
+      safe(App.store.fetchFollowingIds(userId)),
+      safe(App.store.loadBadgeCatalog()),
+      safe(App.store.loadGrantedBadges([userId]))
+    ]);
+    if (!App.userProfile || App.userProfile !== up) return;
+    if (res[0]) up.profile = res[0];
+    up.posts = res[1] || [];
+    if (res[2]) up.followerCount = res[2].length;
+    if (res[3]) up.followingCount = res[3].length;
+    if (res[4]) App.feed.catalog = res[4];
+    if (res[5] && res[5][userId]) App.feed.granted[userId] = res[5][userId];
+    up.loading = false;
+    render();
+  }
+
+  async function toggleFollowUser(userId) {
+    if (!userId || !App.me || userId === App.me.id) return;
+    if (isBlocked(userId)) { toast('차단을 풀면 팔로우할 수 있어요.', 'error'); return; }
+    var up = App.userProfile && App.userProfile.id === userId ? App.userProfile : null;
+    if (up && up.busyFollow) return;
+    var wasFollowing = isFollowing(userId);
+    var beforeCount = up ? up.followerCount : null;
+    if (up) up.busyFollow = true;
+    // 즉시 반영(낙관적) — 실패하면 되돌린다
+    if (wasFollowing) App.followingIds = App.followingIds.filter(function (x) { return x !== userId; });
+    else if ((App.followingIds || []).indexOf(userId) < 0) App.followingIds.push(userId);
+    if (up && typeof up.followerCount === 'number') up.followerCount = Math.max(0, up.followerCount + (wasFollowing ? -1 : 1));
+    render();
+    try {
+      if (wasFollowing) await App.store.unfollow(userId);
+      else await App.store.follow(userId);
+      if (!wasFollowing) { try { App.store.notify(userId, 'follow', null, ''); } catch (e) { /* 알림 실패는 조용히 */ } }
+      toast(wasFollowing ? '팔로우를 취소했어요.' : '팔로우했어요.');
+    } catch (e) {
+      if (!(e && e.status === 409)) { // 409 = 이미 팔로우 중(그대로 성공으로 본다)
+        if (wasFollowing) { if ((App.followingIds || []).indexOf(userId) < 0) App.followingIds.push(userId); }
+        else App.followingIds = (App.followingIds || []).filter(function (x) { return x !== userId; });
+        if (up && typeof beforeCount === 'number') up.followerCount = beforeCount;
+        toast((e && e.message) || '팔로우를 바꾸지 못했어요.', 'error');
+      }
+    }
+    if (up) up.busyFollow = false;
+    render();
+  }
+
+  // 차단/차단 해제 실행 — 차단하면 피드·스토리·댓글에서 바로 숨긴다(안드로이드 앱과 같은 정책).
+  async function setBlock(userId, shouldBlock) {
+    if (!userId || !App.me || userId === App.me.id) return false;
+    var snap = {
+      blockedIds: (App.blockedIds || []).slice(),
+      followingIds: (App.followingIds || []).slice(),
+      posts: null, stories: null, rings: null
+    };
+    var up = App.userProfile && App.userProfile.id === userId ? App.userProfile : null;
+    var upSnap = up ? { followerCount: up.followerCount, posts: up.posts } : null;
+    if (shouldBlock) {
+      if (!isBlocked(userId)) App.blockedIds.push(userId);
+      App.followingIds = (App.followingIds || []).filter(function (x) { return x !== userId; });
+      if (up && typeof up.followerCount === 'number') up.followerCount = Math.max(0, up.followerCount - 1);
+      snap.posts = App.feed.posts;
+      App.feed.posts = (App.feed.posts || []).filter(function (p) { return (p.author_id || (p.author && p.author.id)) !== userId; });
+      snap.stories = App.stories.items;
+      snap.rings = App.stories.rings;
+      App.stories.items = (App.stories.items || []).filter(function (s) { return s.author_id !== userId; });
+      App.stories.rings = buildRings();
+      if (App.stories.viewer) {
+        var vr = (App.stories.rings || [])[App.stories.viewer.ringIndex];
+        if (!vr) { stopStoryTimer(); App.stories.viewer = null; }
+      }
+      if (App.sheet && App.sheet.type === 'comments' && App.sheet.comments) {
+        App.sheet.comments = App.sheet.comments.filter(function (c) { return c.author_id !== userId; });
+      }
+      if (up) up.posts = [];
+    } else {
+      App.blockedIds = (App.blockedIds || []).filter(function (x) { return x !== userId; });
+    }
+    render();
+    try {
+      if (shouldBlock) await App.store.block(userId); else await App.store.unblock(userId);
+    } catch (e) {
+      if (!(e && e.status === 409)) { // 409 = 이미 차단된 관계
+        App.blockedIds = snap.blockedIds;
+        App.followingIds = snap.followingIds;
+        if (snap.posts) App.feed.posts = snap.posts;
+        if (snap.stories) { App.stories.items = snap.stories; App.stories.rings = snap.rings; }
+        if (up && upSnap) { up.followerCount = upSnap.followerCount; up.posts = upSnap.posts; }
+        toast((e && e.message) || (shouldBlock ? '차단하지 못했어요.' : '차단을 풀지 못했어요.'), 'error');
+        render();
+        return false;
+      }
+    }
+    toast(shouldBlock ? '차단했어요. 서로의 글과 댓글이 보이지 않아요.' : '차단을 풀었어요.');
+    loadBlockedProfiles();
+    if (!shouldBlock && up) await refreshUserProfile(userId);
+    loadFeed(true);
+    loadStories();
+    if (App.screen === 'app' && App.tab === 'profile' && !App.chat && !App.userProfile) render();
+    return true;
+  }
+
+  async function confirmBlockModal() {
+    var m = App.modal;
+    if (!m || m.type !== 'block' || m.busy) return;
+    m.busy = true;
+    renderSheet();
+    await setBlock(m.userId, !m.unblock);
+    App.modal = null;
+    renderSheet();
   }
 
   async function loadInvites(silent) {
@@ -1492,7 +1872,9 @@
     render();
     if (App.tab === 'messages') { loadDmRooms(true); loadOpenRooms(true); }
     if (App.tab === 'profile') { loadProfileBadges(); loadInvites(); }
-    await Promise.all([loadFeed(true), loadStories(), loadNotifications(true)]);
+    await Promise.all([loadSocial(), loadFeed(true), loadStories(), loadNotifications(true)]);
+    if (App.tab === 'profile') loadBlockedProfiles();
+    if (App.screen === 'app' && !App.chat && !App.userProfile && !App.stories.viewer) render();
     if (App.tab === 'profile' || App.tab === 'feed') { loadProfileBadges(); }
     startNotificationPolling();
   }
@@ -1597,6 +1979,7 @@
     App.screen = 'lock'; App.tab = 'feed'; App.sheet = null; App.lightbox = null;
     App.stories.viewer = null; App.pendingInvite = ''; App.invitePreview = null;
     App.feed.posts = []; App.feed.loaded = false; App.feed.granted = {}; App.feed.reactionPicker = null;
+    App.followingIds = []; App.blockedIds = []; App.blockedProfiles = []; App.userProfile = null; App.modal = null;
     App.notifications = []; App.invites = []; App.lastCreated = null;
     App.messages.rooms = []; App.messages.openRooms = []; App.messages.loadedDm = false; App.messages.loadedOpen = false;
     if (App.demo) App.store = window.MosolDemo.create({ loggedIn: false });
@@ -1606,6 +1989,8 @@
   // =========================================================== 탭 · 대화 동작
   function setTab(tab) {
     if (App.chat) { cleanupChat(); }
+    if (App.userProfile) App.userProfile = null;
+    App.modal = null;
     App.tab = tab;
     App.sheet = null;
     App.feed.reactionPicker = null;
@@ -1613,12 +1998,13 @@
     try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
     if (tab === 'messages') { loadDmRooms(true); loadOpenRooms(true); }
     else if (tab === 'notifications') { loadNotifications(true); }
-    else if (tab === 'profile') { loadProfileBadges(); loadInvites(true); }
+    else if (tab === 'profile') { loadProfileBadges(); loadInvites(true); loadBlockedProfiles(true); }
     else if (tab === 'feed') { loadStories(); }
   }
 
   async function openDmChat(roomId) {
     cleanupChat();
+    App.userProfile = null;
     var room = null;
     for (var i = 0; i < (App.messages.rooms || []).length; i++) if (App.messages.rooms[i].id === roomId) room = App.messages.rooms[i];
     App.sheet = null;
@@ -1636,6 +2022,7 @@
 
   async function openOpenChat(roomId) {
     cleanupChat();
+    App.userProfile = null;
     var room = null;
     for (var i = 0; i < (App.messages.openRooms || []).length; i++) if (App.messages.openRooms[i].id === roomId) room = App.messages.openRooms[i];
     if (room && !room.join_code_required && !App.messages.joined[roomId]) {
@@ -2110,7 +2497,23 @@
       if (action === 'reload') { location.reload(); return; }
       if (action === 'refresh-feed') { await Promise.all([loadFeed(false), loadStories()]); return; }
       if (action === 'refresh-messages') { if (App.messages.mode === 'dm') loadDmRooms(); else loadOpenRooms(); return; }
-      if (action === 'refresh-profile') { await Promise.all([loadProfileBadges(), loadInvites()]); return; }
+      if (action === 'refresh-profile') { await Promise.all([loadProfileBadges(), loadInvites(), loadSocial(), loadBlockedProfiles()]); render(); return; }
+
+      // 1.1: 상대방 프로필 · 팔로우 · 차단
+      if (action === 'user-open') { await openUserProfile(el.getAttribute('data-id')); return; }
+      if (action === 'user-profile-back') { App.userProfile = null; render(); return; }
+      if (action === 'user-profile-refresh') { if (App.userProfile) { App.userProfile.loading = true; App.userProfile.error = ''; render(); await refreshUserProfile(App.userProfile.id); } return; }
+      if (action === 'follow-toggle') { await toggleFollowUser(el.getAttribute('data-id')); return; }
+      if (action === 'block-request') {
+        var buid = el.getAttribute('data-id');
+        if (!buid) return;
+        var unblock = el.getAttribute('data-unblock') === '1' || isBlocked(buid);
+        App.modal = { type: 'block', userId: buid, name: profileName(buid), unblock: unblock, busy: false };
+        renderSheet();
+        return;
+      }
+      if (action === 'modal-close') { App.modal = null; renderSheet(); return; }
+      if (action === 'block-confirm') { await confirmBlockModal(); return; }
 
       // 입장 화면들
       if (action === 'accept-invite') {
@@ -2196,6 +2599,7 @@
         try {
           var roomId = await App.store.openDm(otherId);
           App.sheet = null;
+          App.userProfile = null;
           await loadDmRooms(true);
           await openDmChat(roomId);
         } catch (e) { toast((e && e.message) || '대화를 열지 못했어요.', 'error'); }
@@ -2321,6 +2725,7 @@
 
   window.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape') {
+      if (App.modal) { App.modal = null; renderSheet(); return; }
       if (App.stories.viewer) { closeStory(); return; }
       if (App.lightbox) { App.lightbox = null; renderSheet(); return; }
       if (App.sheet) { closeSheet(); return; }

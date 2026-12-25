@@ -5,7 +5,7 @@
  * · Supabase(/auth, /rest, /storage, /realtime) 는 서비스 워커를 거치지 않고 그대로 네트워크로 보낸다.
  * · 화면 이동(navigate)은 네트워크 우선, 끊겼을 때만 캐시된 index.html 을 돌려준다.
  */
-var CACHE = 'mosol-web-v1';
+var CACHE = 'mosol-web-v1.1';
 var SHELL = [
   './',
   'index.html',

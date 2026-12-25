@@ -12,7 +12,7 @@ window.MOSOL_CONFIG = {
   SUPABASE_KEY: 'sb_publishable_4_XMNzIdenwFkDqofyWRrw_fR42S3wz',
   MEDIA_BUCKET: 'mosol-media',
   APP_NAME: 'MOSOL',
-  WEB_VERSION: '1.0.0',
+  WEB_VERSION: '1.1.0',
   MOIRE_COMPAT: '2.25.0',
   /* 운영 기본값 */
   INVITE_EXPIRES_HOURS: 168,   // 7일

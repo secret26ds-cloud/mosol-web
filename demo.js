@@ -327,10 +327,24 @@
       YUNSEO: { valid: true, reason: 'ok', inviter_name: '윤서', inviter_handle: 'yunseo', inviter_avatar: '', max_uses: 1, used_count: 0, remaining: 1, expires_at: daysFromNow(4), created_at: minutesAgo(300) }
     };
 
+    // 1.1: 팔로우(mosol_follows: follower_id · following_id) · 차단(mosol_blocks: blocker_id · blocked_id)
+    var follows = [
+      { follower_id: 'u-hanul', following_id: 'u-yunseo' },
+      { follower_id: 'u-hanul', following_id: 'u-jimin' },
+      { follower_id: 'u-hanul', following_id: 'u-seoa' },
+      { follower_id: 'u-yunseo', following_id: 'u-hanul' },
+      { follower_id: 'u-seoa', following_id: 'u-hanul' },
+      { follower_id: 'u-jimin', following_id: 'u-hanul' },
+      { follower_id: 'u-dohyun', following_id: 'u-yunseo' },
+      { follower_id: 'u-seoa', following_id: 'u-yunseo' },
+      { follower_id: 'u-minjun', following_id: 'u-dohyun' }
+    ];
+    var blocks = [];
+
     return {
       posts: posts, comments: comments, stories: stories, dmRooms: dmRooms, dmMessages: dmMessages,
       openRooms: openRooms, openMessages: openMessages, notifications: notifications,
-      invites: invites, inviteMap: inviteMap
+      invites: invites, inviteMap: inviteMap, follows: follows, blocks: blocks
     };
   }
 
@@ -444,7 +458,10 @@
         });
         return wait(out);
       },
-      fetchFeed: function () { return wait(copy(STATE.posts)); },
+      fetchFeed: function () {
+        var blocked = STATE.blocks.filter(function (b) { return b.blocker_id === me().id; }).map(function (b) { return b.blocked_id; });
+        return wait(copy(STATE.posts.filter(function (p) { return blocked.indexOf(p.author_id) < 0; })));
+      },
       createPost: function (input) {
         var now = new Date().toISOString();
         var urls = (input.mediaUrls || []);
@@ -478,7 +495,10 @@
         if (optionIndex !== null && optionIndex !== undefined) post.poll_votes.push({ user_id: me().id, option_index: optionIndex });
         return wait(null);
       },
-      fetchComments: function (postId) { return wait(copy(STATE.comments[postId] || [])); },
+      fetchComments: function (postId) {
+        var blocked = STATE.blocks.filter(function (b) { return b.blocker_id === me().id; }).map(function (b) { return b.blocked_id; });
+        return wait(copy((STATE.comments[postId] || []).filter(function (c) { return blocked.indexOf(c.author_id) < 0; })));
+      },
       addComment: function (postId, content, parentId) {
         var list = STATE.comments[postId] || (STATE.comments[postId] = []);
         var c = { id: 'c-' + Date.now(), post_id: postId, author_id: me().id, parent_id: parentId || null, content: content, media_url: null, is_pinned: false, edited_at: null, scheduled_delete_at: null, created_at: new Date().toISOString(), author: copy(me()) };
@@ -496,7 +516,10 @@
       },
       notify: function () { return Promise.resolve(); },
       // ---- stories
-      fetchStories: function () { return wait(copy(STATE.stories)); },
+      fetchStories: function () {
+        var blocked = STATE.blocks.filter(function (b) { return b.blocker_id === me().id; }).map(function (b) { return b.blocked_id; });
+        return wait(copy(STATE.stories.filter(function (s) { return blocked.indexOf(s.author_id) < 0; })));
+      },
       markStoryViewed: function (storyId) {
         var s = STATE.stories.filter(function (x) { return x.id === storyId; })[0];
         if (s && !s.views.some(function (v) { return v.viewer_id === me().id; })) s.views.push({ viewer_id: me().id });
@@ -584,6 +607,48 @@
       },
       fetchProfiles: function () {
         return wait([PROFILES.yunseo, PROFILES.jimin, PROFILES.dohyun, PROFILES.seoa, PROFILES.minjun].map(copy));
+      },
+      fetchProfile: function (userId) {
+        var p = byId(userId);
+        return wait(p ? copy(p) : null);
+      },
+      fetchProfilesByIds: function (ids) {
+        return wait((ids || []).map(byId).filter(Boolean).map(copy));
+      },
+      fetchUserPosts: function (userId) {
+        return wait(copy(STATE.posts.filter(function (p) { return p.author_id === userId; })));
+      },
+      // ---- 팔로우 · 차단 (mosol_follows · mosol_blocks 와 같은 컬럼 이름)
+      fetchFollowingIds: function (userId) {
+        return wait(STATE.follows.filter(function (f) { return f.follower_id === userId; }).map(function (f) { return f.following_id; }));
+      },
+      fetchFollowerIds: function (userId) {
+        return wait(STATE.follows.filter(function (f) { return f.following_id === userId; }).map(function (f) { return f.follower_id; }));
+      },
+      fetchBlockedIds: function (userId) {
+        return wait(STATE.blocks.filter(function (b) { return b.blocker_id === userId; }).map(function (b) { return b.blocked_id; }));
+      },
+      follow: function (targetId) {
+        if (!loggedIn) return Promise.reject(fail('로그인이 필요해요.'));
+        var dup = STATE.follows.some(function (f) { return f.follower_id === me().id && f.following_id === targetId; });
+        if (!dup) STATE.follows.push({ follower_id: me().id, following_id: targetId });
+        return wait(null);
+      },
+      unfollow: function (targetId) {
+        STATE.follows = STATE.follows.filter(function (f) { return !(f.follower_id === me().id && f.following_id === targetId); });
+        return wait(null);
+      },
+      block: function (targetId) {
+        if (!loggedIn) return Promise.reject(fail('로그인이 필요해요.'));
+        var dup = STATE.blocks.some(function (b) { return b.blocker_id === me().id && b.blocked_id === targetId; });
+        if (!dup) STATE.blocks.push({ blocker_id: me().id, blocked_id: targetId });
+        // 안드로이드 앱처럼 차단하면 팔로우도 끊는다.
+        STATE.follows = STATE.follows.filter(function (f) { return !(f.follower_id === me().id && f.following_id === targetId); });
+        return wait(null);
+      },
+      unblock: function (targetId) {
+        STATE.blocks = STATE.blocks.filter(function (b) { return !(b.blocker_id === me().id && b.blocked_id === targetId); });
+        return wait(null);
       },
       publicUrl: function (p) { return p; },
       _state: STATE,

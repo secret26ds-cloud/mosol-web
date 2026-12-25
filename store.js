@@ -6,7 +6,9 @@
  *   표: mosol_profiles · mosol_posts · mosol_comments · mosol_reactions · mosol_poll_votes
  *       mosol_stories · mosol_story_views · mosol_dm_rooms · mosol_dm_messages
  *       mosol_open_rooms · mosol_open_messages · mosol_open_reads · mosol_notifications
- *       mosol_badges · mosol_user_badges · (신규) mosol_invites
+ *       mosol_badges · mosol_user_badges · mosol_follows · mosol_blocks · (신규) mosol_invites
+ *   팔로우·차단(1.1): 안드로이드 Mosol.kt 와 같은 표·컬럼을 그대로 쓴다.
+ *       mosol_follows(follower_id, following_id) · mosol_blocks(blocker_id, blocked_id)
  *   Storage 버킷: mosol-media (공개 읽기 · 본인 폴더 auth.uid()/* 쓰기)
  *   함수: get_mosol_invite_preview · create_mosol_invite · claim_mosol_invite ·
  *         revoke_mosol_invite · list_my_mosol_invites · mosol_dm_open · mosol_open_join ·
@@ -474,6 +476,64 @@
       fetchProfiles: async function () {
         var rows = await client.rest('GET', 'mosol_profiles', 'select=' + PROFILE_FIELDS + '&order=created_at.desc&limit=60');
         return rows || [];
+      },
+      fetchProfile: async function (userId) {
+        if (!userId) return null;
+        var rows = await client.rest('GET', 'mosol_profiles',
+          'select=' + PROFILE_FIELDS + '&id=eq.' + encodeURIComponent(userId) + '&limit=1');
+        return (rows && rows[0]) || null;
+      },
+      fetchProfilesByIds: async function (ids) {
+        var list = (ids || []).filter(Boolean);
+        if (!list.length) return [];
+        var rows = await client.rest('GET', 'mosol_profiles',
+          'select=' + PROFILE_FIELDS + '&id=in.(' + list.map(encodeURIComponent).join(',') + ')&limit=200');
+        return rows || [];
+      },
+      fetchUserPosts: async function (userId) {
+        if (!userId) return [];
+        var rows = await client.rest('GET', 'mosol_posts',
+          'select=' + POST_FIELDS + '&author_id=eq.' + encodeURIComponent(userId) + '&order=created_at.desc&limit=40');
+        return rows || [];
+      },
+
+      // ------------------------------------------------------------ 팔로우 · 차단
+      // 1.1: MOIRE BROWSER 2.25.0(Mosol.kt · MosolController.kt)과 같은 표·컬럼·요청 모양.
+      fetchFollowingIds: async function (userId) {
+        if (!userId) return [];
+        var rows = await client.rest('GET', 'mosol_follows',
+          'select=follower_id,following_id&follower_id=eq.' + encodeURIComponent(userId) + '&limit=1000');
+        return (rows || []).map(function (r) { return r.following_id; }).filter(Boolean);
+      },
+      fetchFollowerIds: async function (userId) {
+        if (!userId) return [];
+        var rows = await client.rest('GET', 'mosol_follows',
+          'select=follower_id,following_id&following_id=eq.' + encodeURIComponent(userId) + '&limit=1000');
+        return (rows || []).map(function (r) { return r.follower_id; }).filter(Boolean);
+      },
+      fetchBlockedIds: async function (userId) {
+        if (!userId) return [];
+        var rows = await client.rest('GET', 'mosol_blocks',
+          'select=blocker_id,blocked_id&blocker_id=eq.' + encodeURIComponent(userId) + '&limit=1000');
+        return (rows || []).map(function (r) { return r.blocked_id; }).filter(Boolean);
+      },
+      follow: async function (targetId) {
+        var id = meRow();
+        await client.rest('POST', 'mosol_follows', '', { follower_id: id, following_id: targetId }, 'return=minimal');
+      },
+      unfollow: async function (targetId) {
+        var id = meRow();
+        await client.rest('DELETE', 'mosol_follows',
+          'follower_id=eq.' + encodeURIComponent(id) + '&following_id=eq.' + encodeURIComponent(targetId));
+      },
+      block: async function (targetId) {
+        var id = meRow();
+        await client.rest('POST', 'mosol_blocks', '', { blocker_id: id, blocked_id: targetId }, 'return=minimal');
+      },
+      unblock: async function (targetId) {
+        var id = meRow();
+        await client.rest('DELETE', 'mosol_blocks',
+          'blocker_id=eq.' + encodeURIComponent(id) + '&blocked_id=eq.' + encodeURIComponent(targetId));
       },
 
       publicUrl: function (p) { return client.publicUrl(p); }
